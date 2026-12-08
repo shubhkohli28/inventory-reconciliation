@@ -1,0 +1,13 @@
+[project]
+name = "inventory-reconciliation"
+version = "0.1.0"
+description = "Replay-safe inventory event processing with Kafka and PostgreSQL"
+requires-python = ">=3.11"
+dependencies = ["confluent-kafka>=2.8,<3", "psycopg[binary]>=3.2,<4"]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

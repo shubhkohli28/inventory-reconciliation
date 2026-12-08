@@ -1,0 +1,38 @@
+name: Verify inventory processing
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      TEST_DATABASE_URL: postgresql://inventory:inventory-local@127.0.0.1:15432/inventory
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[test]'
+      - run: docker compose up -d --wait --wait-timeout 120
+      - run: python -m pytest
+      - name: Publish duplicate shipment and verify replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --topic inventory.events --partitions 1 --replication-factor 1
+          event='{"event_id":"shipment-001","event_type":"shipment_dispatched","warehouse_id":"WH-01","sku":"SKU-001","quantity":2}'
+          printf '%s\n%s\n' "$event" "$event" | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:9092 --topic inventory.events
+          first="$(python -m inventory.consumer --group demo-first --max-messages 2)"
+          printf '%s\n' "$first"
+          grep -Fxq 'Applied shipment-001 | stock=8' <<< "$first"
+          grep -Fxq 'Skipped duplicate shipment-001 | stock=8' <<< "$first"
+          replay="$(python -m inventory.consumer --group demo-replay --max-messages 2)"
+          printf '%s\n' "$replay"
+          test "$(grep -Fxc 'Skipped duplicate shipment-001 | stock=8' <<< "$replay")" = 2
+      - if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down
