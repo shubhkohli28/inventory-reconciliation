@@ -39,6 +39,22 @@ docker compose exec -T postgres psql -U inventory -d inventory -c "SELECT event_
 
 The consumer records one discrepancy with expected stock 8, counted stock 6, and variance -2. The duplicate returns the original comparison. The variance is counted stock minus expected stock.
 
+## Handle a late shipment
+
+After the first two demos, the ledger has 8 units. Publish a count of 6 that covers shipments through sequence 1, followed by shipment 2 and then the delayed shipment 1.
+
+```powershell
+$lateCount = '{"event_id":"count-late","event_type":"warehouse_counted","warehouse_id":"WH-01","sku":"SKU-001","counted_stock":6,"shipment_watermark":1}'
+$shipment2 = '{"event_id":"seq-later","event_type":"shipment_dispatched","warehouse_id":"WH-01","sku":"SKU-001","quantity":1,"sequence":2}'
+$shipment1 = '{"event_id":"seq-first","event_type":"shipment_dispatched","warehouse_id":"WH-01","sku":"SKU-001","quantity":2,"sequence":1}'
+@($lateCount, $shipment2, $shipment1, $lateCount) | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:9092 --topic inventory.events
+.\.venv\Scripts\python.exe -m inventory.consumer --group demo-first --max-messages 4
+```
+
+The count stays pending until shipment 1 arrives. It then matches the expected 6 units at its checkpoint, even though the current ledger is 5 after both shipments. The repeated count returns the saved result.
+
+Shipment sequences are dense and start at 1 for each warehouse and SKU. A count's `shipment_watermark` says which shipment prefix its physical count covers. When an item first uses a sequence or watermark, the current ledger becomes the opening stock for that sequence. From then on, new shipments for the item require a sequence. Earlier unsequenced shipments can still be replayed, and counts without a watermark retain their immediate comparison behavior. A missing shipment keeps the count pending until the gap is filled.
+
 ## Verify
 
 ```powershell
@@ -46,8 +62,8 @@ $env:TEST_DATABASE_URL = 'postgresql://inventory:inventory-local@127.0.0.1:15432
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-The PostgreSQL tests use isolated schemas. GitHub Actions sends duplicate shipments and counts through Kafka, replays them from a fresh consumer group, and checks the stored discrepancy in PostgreSQL.
+The PostgreSQL tests use isolated schemas. GitHub Actions sends duplicate and out-of-order events through Kafka, replays them from a fresh consumer group, and checks the results in PostgreSQL.
 
 ## Scope
 
-The demo starts with one seeded item and one Kafka partition. It compares counts with the ledger as events are processed. A late shipment can change what stock should have been when a count was taken. Event-time reconciliation, order tracking, and the FastAPI discrepancy endpoint are future milestones.
+The demo starts with one seeded item and one Kafka partition. The watermark comes from the producer and represents its count checkpoint. Wall-clock event-time inference, missing-event alerts, receipts, order tracking, and the FastAPI discrepancy endpoint are future milestones.

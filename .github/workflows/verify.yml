@@ -38,6 +38,24 @@ jobs:
           test "$(grep -Fxc 'Skipped duplicate count count-001 | expected=8 counted=6 variance=-2' <<< "$replay")" = 2
           variance="$(docker compose exec -T postgres psql -U inventory -d inventory -Atc 'SELECT variance FROM inventory_discrepancies')"
           test "$variance" = -2
+      - name: Verify late and out-of-order shipments
+        shell: bash
+        run: |
+          set -euo pipefail
+          count='{"event_id":"count-late","event_type":"warehouse_counted","warehouse_id":"WH-01","sku":"SKU-001","counted_stock":6,"shipment_watermark":1}'
+          first='{"event_id":"seq-first","event_type":"shipment_dispatched","warehouse_id":"WH-01","sku":"SKU-001","quantity":2,"sequence":1}'
+          later='{"event_id":"seq-later","event_type":"shipment_dispatched","warehouse_id":"WH-01","sku":"SKU-001","quantity":1,"sequence":2}'
+          printf '%s\n' "$count" "$later" "$first" "$count" | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:9092 --topic inventory.events
+          result="$(python -m inventory.consumer --group demo-first --max-messages 4)"
+          printf '%s\n' "$result"
+          grep -Fxq 'Recorded count count-late | pending through sequence=1' <<< "$result"
+          grep -Fxq 'Applied seq-later | stock=7' <<< "$result"
+          grep -Fxq 'Applied seq-first | stock=5 reconciled_counts=1' <<< "$result"
+          grep -Fxq 'Skipped duplicate count count-late | expected=6 counted=6 variance=0' <<< "$result"
+          replay="$(python -m inventory.consumer --group late-event-replay --max-messages 8)"
+          test "$(grep -Fxc 'Skipped duplicate count count-late | expected=6 counted=6 variance=0' <<< "$replay")" = 2
+          rows="$(docker compose exec -T postgres psql -U inventory -d inventory -Atc "SELECT count(*) FROM inventory_discrepancies WHERE event_id = 'count-late'")"
+          test "$rows" = 0
       - if: failure()
         run: docker compose logs
       - if: always()

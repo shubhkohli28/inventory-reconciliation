@@ -4,6 +4,7 @@ from uuid import uuid4
 import psycopg
 import pytest
 from psycopg import sql
+from psycopg.errors import UniqueViolation
 
 from inventory.events import Shipment, WarehouseCount
 from inventory.store import CountResult, ShipmentResult, apply_shipment, prepare_demo, reconcile_count
@@ -72,3 +73,45 @@ def test_changed_count_cannot_reuse_an_event_id(db):
     reconcile_count(db, WarehouseCount("count-001", "WH-01", "SKU-001", 6))
     with pytest.raises(ValueError, match="different contents"):
         reconcile_count(db, WarehouseCount("count-001", "WH-01", "SKU-001", 7))
+
+
+def test_late_shipment_resolves_count_without_false_discrepancy(db):
+    count = WarehouseCount("count-001", "WH-01", "SKU-001", 8, shipment_watermark=1)
+    shipment = Shipment("shipment-001", "WH-01", "SKU-001", 2, sequence=1)
+    assert reconcile_count(db, count) == CountResult(True, None, 8)
+    assert db.execute("SELECT event_id FROM inventory_discrepancies").fetchall() == []
+    assert apply_shipment(db, shipment) == ShipmentResult(True, 8, 1)
+    assert reconcile_count(db, count) == CountResult(False, 8, 8)
+    assert apply_shipment(db, shipment) == ShipmentResult(False, 8)
+    assert db.execute("SELECT event_id FROM inventory_discrepancies").fetchall() == []
+
+
+def test_gap_blocks_counts_and_future_shipments_do_not_affect_earlier_count(db):
+    early = WarehouseCount("count-001", "WH-01", "SKU-001", 8, shipment_watermark=1)
+    later = WarehouseCount("count-002", "WH-01", "SKU-001", 4, shipment_watermark=2)
+    assert reconcile_count(db, early).expected_stock is None
+    assert reconcile_count(db, later).expected_stock is None
+    assert apply_shipment(db, Shipment("shipment-002", "WH-01", "SKU-001", 3, 2)).reconciled_counts == 0
+    assert reconcile_count(db, later).expected_stock is None
+    assert apply_shipment(db, Shipment("shipment-001", "WH-01", "SKU-001", 2, 1)).reconciled_counts == 2
+    assert reconcile_count(db, early) == CountResult(False, 8, 8)
+    assert reconcile_count(db, later) == CountResult(False, 5, 4)
+    assert db.execute("SELECT event_id, variance FROM inventory_discrepancies").fetchall() == [("count-002", -1)]
+
+
+def test_sequence_starts_from_existing_stock_and_preserves_legacy_replay(db):
+    legacy = Shipment("legacy-001", "WH-01", "SKU-001", 2)
+    assert apply_shipment(db, legacy).stock == 8
+    count = WarehouseCount("count-000", "WH-01", "SKU-001", 8, shipment_watermark=0)
+    assert reconcile_count(db, count) == CountResult(True, 8, 8)
+    assert apply_shipment(db, legacy) == ShipmentResult(False, 8)
+    with pytest.raises(ValueError, match="requires a sequence"):
+        apply_shipment(db, Shipment("legacy-002", "WH-01", "SKU-001", 1))
+    assert db.execute("SELECT count(*) FROM processed_events").fetchone() == (1,)
+
+
+def test_shipment_sequence_cannot_be_reused_under_a_new_id(db):
+    apply_shipment(db, Shipment("shipment-001", "WH-01", "SKU-001", 2, 1))
+    with pytest.raises(UniqueViolation):
+        apply_shipment(db, Shipment("shipment-other", "WH-01", "SKU-001", 2, 1))
+    assert db.execute("SELECT stock FROM inventory").fetchone() == (8,)

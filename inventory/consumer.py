@@ -43,13 +43,18 @@ def main() -> None:
                     result = apply_shipment(db, event)
                     action = "Applied" if result.applied else "Skipped duplicate"
                     summary = f"{action} {event.event_id} | stock={result.stock}"
+                    if result.reconciled_counts:
+                        summary += f" reconciled_counts={result.reconciled_counts}"
                 else:
                     count = reconcile_count(db, event)
                     action = "Recorded count" if count.recorded else "Skipped duplicate count"
-                    summary = (
-                        f"{action} {event.event_id} | expected={count.expected_stock} "
-                        f"counted={count.counted_stock} variance={count.variance}"
-                    )
+                    if count.expected_stock is None:
+                        summary = f"{action} {event.event_id} | pending through sequence={event.shipment_watermark}"
+                    else:
+                        summary = (
+                            f"{action} {event.event_id} | expected={count.expected_stock} "
+                            f"counted={count.counted_stock} variance={count.variance}"
+                        )
 
                 # Commit the offset only after the database transaction succeeds.
                 offsets = consumer.commit(message=message, asynchronous=False)

@@ -41,3 +41,15 @@ def test_parse_warehouse_count_with_zero_stock():
 def test_reject_invalid_count(value):
     with pytest.raises(ValueError, match="counted_stock"):
         parse_event(event_bytes(event_type="warehouse_counted", counted_stock=value))
+
+
+def test_parse_ordering_fields():
+    assert parse_event(event_bytes(sequence=2)).sequence == 2
+    payload = event_bytes(event_type="warehouse_counted", counted_stock=10, shipment_watermark=0)
+    assert parse_event(payload).shipment_watermark == 0
+
+
+@pytest.mark.parametrize("value", [0, -1, True, None])
+def test_reject_invalid_shipment_sequence(value):
+    with pytest.raises(ValueError, match="sequence"):
+        parse_event(event_bytes(sequence=value))
