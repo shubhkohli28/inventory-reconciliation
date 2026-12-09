@@ -1,6 +1,7 @@
 from psycopg import Connection
 from psycopg.rows import dict_row
 
+from inventory.outbox import archive_event, lock_archive
 from inventory.store import lock_item
 
 
@@ -41,7 +42,7 @@ def count_evidence(db: Connection, event_id: str):
         if count is None:
             return None
         movements = cur.execute("""
-            SELECT event_id, event_kind, sequence, coalesce(delta, -quantity) AS delta
+            SELECT event_id, event_kind, sequence, coalesce(delta, -quantity) AS delta, applied
             FROM processed_events
             WHERE warehouse_id = %s AND sku = %s AND sequence <= %s
             ORDER BY sequence LIMIT 100
@@ -60,10 +61,21 @@ def order_status(db: Connection, order_id: str):
                        WHERE (e.warehouse_id, e.sku) <> (o.warehouse_id, o.sku)
                    ) AS conflicting_shipments
             FROM orders o LEFT JOIN processed_events e
-                ON e.order_id = o.order_id AND e.event_kind = 'shipment'
+                ON e.order_id = o.order_id AND e.event_kind = 'shipment' AND e.applied
             WHERE o.order_id = %s
             GROUP BY o.order_id
         """, (order_id,)).fetchone()
+
+
+def pending_movements(db: Connection, limit: int):
+    with db.cursor(row_factory=dict_row) as cur:
+        return cur.execute("""
+            SELECT e.event_id, e.warehouse_id, e.sku, e.sequence, e.event_kind,
+                   e.delta, i.stock, i.applied_through + 1 AS next_sequence
+            FROM processed_events AS e JOIN inventory AS i USING (warehouse_id, sku)
+            WHERE NOT e.applied
+            ORDER BY e.warehouse_id, e.sku, e.sequence LIMIT %s
+        """, (limit,)).fetchall()
 
 
 def propose_correction(db: Connection, event_id: str, justification: str):
@@ -89,8 +101,10 @@ def propose_correction(db: Connection, event_id: str, justification: str):
         """, (event_id, count["variance"], revision, justification)).fetchone()
 
 
-def approve_correction(db: Connection, event_id: str):
+def approve_correction(db: Connection, event_id: str, *, archive: bool = True):
     with db.transaction(), db.cursor(row_factory=dict_row) as cur:
+        if archive:
+            lock_archive(db)
         item_row = cur.execute("""
             SELECT c.warehouse_id, c.sku
             FROM corrections r JOIN warehouse_counts c ON c.event_id = r.count_event_id
@@ -111,7 +125,7 @@ def approve_correction(db: Connection, event_id: str):
         sequence = None
         if opening_stock is not None:
             last, total, pending = db.execute("""
-                SELECT coalesce(max(sequence), 0), count(sequence), EXISTS (
+                SELECT coalesce(max(sequence), 0), count(sequence) FILTER (WHERE applied), EXISTS (
                     SELECT 1 FROM warehouse_counts c
                     WHERE c.warehouse_id = %s AND c.sku = %s AND c.expected_stock IS NULL
                 )
@@ -130,10 +144,35 @@ def approve_correction(db: Connection, event_id: str):
             VALUES (%s, %s, %s, %s, %s, 'correction', %s)
         """, (f"correction:{event_id}", *item, abs(delta), sequence, delta))
         db.execute("""
-            UPDATE inventory SET stock = %s, revision = revision + 1
+            UPDATE inventory SET stock = %s, revision = revision + 1,
+                applied_through = coalesce(%s, applied_through)
             WHERE warehouse_id = %s AND sku = %s
-        """, (applied_stock, *item))
-        return cur.execute("""
+        """, (applied_stock, sequence, *item))
+        approved = cur.execute("""
             UPDATE corrections SET approved_at = now(), applied_stock = %s, applied_sequence = %s
             WHERE count_event_id = %s RETURNING *
         """, (applied_stock, sequence, event_id)).fetchone()
+        if archive:
+            archive_event(db, {
+                "event_type": "correction_approved",
+                "event_id": f"correction:{event_id}",
+                "count_event_id": event_id,
+                "justification": proposal["justification"],
+                "proposed_at": proposal["proposed_at"].isoformat(),
+                "approved_at": approved["approved_at"].isoformat(),
+                "applied_stock": applied_stock,
+                "applied_sequence": sequence,
+                "delta": delta,
+            })
+        return approved
+
+
+def replay_correction(db: Connection, record: dict) -> None:
+    event_id = record["count_event_id"]
+    propose_correction(db, event_id, record["justification"])
+    approved = approve_correction(db, event_id, archive=False)
+    if any(approved[field] != record[field] for field in ("applied_stock", "applied_sequence", "delta")):
+        raise ValueError("Rebuilt correction differs from the archived decision")
+    db.execute("""
+        UPDATE corrections SET proposed_at = %s, approved_at = %s WHERE count_event_id = %s
+    """, (record["proposed_at"], record["approved_at"], event_id))

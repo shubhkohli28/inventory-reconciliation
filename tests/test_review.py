@@ -39,6 +39,18 @@ def test_pending_counts_report_missing_movements(db):
     assert counts(db, "discrepant", 20) == []
 
 
+def test_late_receipt_drains_pending_shipment_once(db):
+    apply_shipment(db, Shipment("opening", "WH-01", "SKU-001", 9))
+    shipment = Shipment("ship-2", "WH-01", "SKU-001", 3, sequence=2)
+    assert apply_shipment(db, shipment).pending
+    assert apply_shipment(db, shipment).pending
+    assert db.execute("SELECT stock FROM inventory").fetchone() == (1,)
+    assert apply_movement(db, Receipt("receipt-1", "WH-01", "SKU-001", 5, 1)).stock == 3
+    assert not apply_shipment(db, shipment).pending
+    assert not apply_shipment(db, shipment).applied
+    assert db.execute("SELECT stock, applied_through FROM inventory").fetchone() == (3, 2)
+
+
 def test_stale_proposal_requires_new_count(db):
     reconcile_count(db, WarehouseCount("count-1", "WH-01", "SKU-001", 7))
     propose_correction(db, "count-1", "Verified a physical shortage")

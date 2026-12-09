@@ -69,6 +69,8 @@ The count stays pending until shipment 1 arrives. It then matches the expected 6
 
 Movement sequences are dense and start at 1 for each warehouse and SKU. The existing field `shipment_watermark` now covers sequenced shipments, receipts, and corrections. When an item first uses a sequence or watermark, the current ledger becomes the opening stock. From then on, new movements require a sequence. Earlier unsequenced events can still be replayed, and counts without a watermark retain their immediate comparison behavior. A missing movement keeps the count pending until the gap is filled.
 
+Sequenced movements wait in PostgreSQL until the preceding movements can be applied. If stock is 1 and a 3-unit shipment at sequence 2 arrives before a 5-unit receipt at sequence 1, the consumer durably records the shipment and commits its Kafka offset. It then keeps consuming. When the receipt arrives, the engine applies both movements in order and finishes at 3. An operator can inspect the queue with `GET /movements/pending`.
+
 ## Review a case and approve a correction
 
 After the earlier demos, publish an order and its shipment, receive new stock, and capture a fresh physical count. The first shipment here reaches the engine before the order and the earlier receipt.
@@ -107,6 +109,22 @@ $env:TEST_DATABASE_URL = 'postgresql://inventory:inventory-local@127.0.0.1:15432
 
 The PostgreSQL tests use isolated schemas. GitHub Actions sends duplicate and out-of-order events through Kafka, replays them from a fresh consumer group, and checks the results in PostgreSQL.
 
+## Rebuild and benchmark recovery
+
+Run the benchmark after installing the package and starting Compose. It creates two disposable PostgreSQL databases and two single-partition Kafka topics.
+
+```powershell
+.\.venv\Scripts\python.exe scripts/benchmark.py --pairs 150
+```
+
+The workload delivers shipments before their receipts, repeats shipment IDs, and kills the consumer after a pending shipment reaches PostgreSQL. The replacement consumer resumes with the same Kafka group. The script then approves a correction and simulates a publisher interruption after Kafka acknowledges an event but before PostgreSQL marks it as published. It retries the outbox and rebuilds the ledger in a fresh database, comparing stock, counts, discrepancies, and approved correction records. With 150 pairs, the final approved stock is 300.
+
+The JSON report includes throughput across the restarted consumer invocation, p95 time from receiving a message to committing its Kafka offset, and the runner environment. These are single-worker measurements for the generated workload.
+
+For a manual rebuild, create a separate replay topic and an empty database. Set `KAFKA_REPLAY_TOPIC` to the new topic, then run `python -m inventory.outbox` against the source database until the outbox is drained. Run `python -m inventory.consumer --rebuild --group fresh-rebuild` against the empty database by changing `DATABASE_URL`. Use a new consumer group for each rebuild. The publisher sends one ordered record at a time and marks it published only after Kafka acknowledges it. A retry can send the same record twice, so replay uses the original event identities. The approved correction and its outbox event commit together.
+
 ## Scope
 
-The demo starts with one seeded item and one Kafka partition. Producers supply the movement checkpoint. The API is meant for a local demonstration with two shared role tokens and one sequence coordinator per item. A movement that would make the current ledger negative stops the consumer without committing its offset for operator review. The system does not hold or retry that movement while awaiting a later receipt. Its pending-count endpoint does not send notifications.
+The demo starts with one seeded item and one Kafka partition. Producers supply the movement checkpoint. The API uses two shared role tokens and assumes one sequence coordinator per item. A movement with a missing predecessor stays pending. A movement that would make stock negative even at its own sequence stays blocked for operator review, along with later movements for that item. Unsequenced shipments keep their original stock validation.
+
+Fresh reconstruction requires an archive from the start of the demo, including the seeded balance. Older database history, unapproved proposals, and events processed before the outbox was added are outside the archive. Run the publisher only against a trusted, retained replay topic with one partition. A shared or production broker needs access controls on both topics.

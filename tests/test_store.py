@@ -70,7 +70,7 @@ def test_gap_blocks_counts_and_future_shipments_do_not_affect_earlier_count(db):
     later = WarehouseCount("count-002", "WH-01", "SKU-001", 4, shipment_watermark=2)
     assert reconcile_count(db, early).expected_stock is None
     assert reconcile_count(db, later).expected_stock is None
-    assert apply_shipment(db, Shipment("shipment-002", "WH-01", "SKU-001", 3, 2)).reconciled_counts == 0
+    assert apply_shipment(db, Shipment("shipment-002", "WH-01", "SKU-001", 3, 2)) == ShipmentResult(False, 10, pending=True)
     assert reconcile_count(db, later).expected_stock is None
     assert apply_shipment(db, Shipment("shipment-001", "WH-01", "SKU-001", 2, 1)).reconciled_counts == 2
     assert reconcile_count(db, early) == CountResult(False, 8, 8)

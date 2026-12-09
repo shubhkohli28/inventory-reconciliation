@@ -10,9 +10,7 @@ from pydantic import BaseModel, StringConstraints
 
 from inventory import review
 from inventory.assistant import explain
-from inventory.store import prepare_demo
-
-LOCAL_DATABASE_URL = "postgresql://inventory:inventory-local@127.0.0.1:15432/inventory"
+from inventory.store import LOCAL_DATABASE_URL, prepare_demo
 
 
 def db_session():
@@ -87,6 +85,11 @@ def list_counts(
 @app.get("/counts/{event_id}")
 def get_evidence(event_id: str, db: Database, actor: Actor):
     return read_evidence(db, event_id)
+
+
+@app.get("/movements/pending")
+def list_pending_movements(db: Database, actor: Actor, limit: Annotated[int, Query(ge=1, le=100)] = 20):
+    return review.pending_movements(db, limit)
 
 
 @app.get("/orders/{order_id}")
