@@ -18,20 +18,26 @@ jobs:
       - run: python -m pip install -e '.[test]'
       - run: docker compose up -d --wait --wait-timeout 120
       - run: python -m pytest
-      - name: Publish duplicate shipment and verify replay
+      - name: Verify shipment and warehouse count replay
         shell: bash
         run: |
           set -euo pipefail
           docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --topic inventory.events --partitions 1 --replication-factor 1
           event='{"event_id":"shipment-001","event_type":"shipment_dispatched","warehouse_id":"WH-01","sku":"SKU-001","quantity":2}'
-          printf '%s\n%s\n' "$event" "$event" | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:9092 --topic inventory.events
-          first="$(python -m inventory.consumer --group demo-first --max-messages 2)"
+          count='{"event_id":"count-001","event_type":"warehouse_counted","warehouse_id":"WH-01","sku":"SKU-001","counted_stock":6}'
+          printf '%s\n' "$event" "$event" "$count" "$count" | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:9092 --topic inventory.events
+          first="$(python -m inventory.consumer --group demo-first --max-messages 4)"
           printf '%s\n' "$first"
           grep -Fxq 'Applied shipment-001 | stock=8' <<< "$first"
           grep -Fxq 'Skipped duplicate shipment-001 | stock=8' <<< "$first"
-          replay="$(python -m inventory.consumer --group demo-replay --max-messages 2)"
+          grep -Fxq 'Recorded count count-001 | expected=8 counted=6 variance=-2' <<< "$first"
+          grep -Fxq 'Skipped duplicate count count-001 | expected=8 counted=6 variance=-2' <<< "$first"
+          replay="$(python -m inventory.consumer --group demo-replay --max-messages 4)"
           printf '%s\n' "$replay"
           test "$(grep -Fxc 'Skipped duplicate shipment-001 | stock=8' <<< "$replay")" = 2
+          test "$(grep -Fxc 'Skipped duplicate count count-001 | expected=8 counted=6 variance=-2' <<< "$replay")" = 2
+          variance="$(docker compose exec -T postgres psql -U inventory -d inventory -Atc 'SELECT variance FROM inventory_discrepancies')"
+          test "$variance" = -2
       - if: failure()
         run: docker compose logs
       - if: always()

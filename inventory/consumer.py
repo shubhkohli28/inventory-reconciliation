@@ -4,14 +4,14 @@ import os
 import psycopg
 from confluent_kafka import Consumer, KafkaException
 
-from inventory.events import Shipment
-from inventory.store import apply_shipment, prepare_demo
+from inventory.events import Shipment, parse_event
+from inventory.store import apply_shipment, prepare_demo, reconcile_count
 
 LOCAL_DATABASE_URL = "postgresql://inventory:inventory-local@127.0.0.1:15432/inventory"
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Apply shipment events to the inventory ledger.")
+    parser = argparse.ArgumentParser(description="Apply shipments and reconcile warehouse counts.")
     parser.add_argument("--group", default="inventory-reconciliation")
     parser.add_argument("--max-messages", type=int)
     args = parser.parse_args()
@@ -38,17 +38,25 @@ def main() -> None:
                 if message.error():
                     raise KafkaException(message.error())
 
-                shipment = Shipment.from_json(message.value())
-                result = apply_shipment(db, shipment)
+                event = parse_event(message.value())
+                if isinstance(event, Shipment):
+                    result = apply_shipment(db, event)
+                    action = "Applied" if result.applied else "Skipped duplicate"
+                    summary = f"{action} {event.event_id} | stock={result.stock}"
+                else:
+                    count = reconcile_count(db, event)
+                    action = "Recorded count" if count.recorded else "Skipped duplicate count"
+                    summary = (
+                        f"{action} {event.event_id} | expected={count.expected_stock} "
+                        f"counted={count.counted_stock} variance={count.variance}"
+                    )
 
-                # A restart between the two commits may replay the shipment.
-                # The database event ID prevents a second stock deduction.
+                # Commit the offset only after the database transaction succeeds.
                 offsets = consumer.commit(message=message, asynchronous=False)
                 for offset in offsets:
                     if offset.error:
                         raise KafkaException(offset.error)
-                action = "Applied" if result.applied else "Skipped duplicate"
-                print(f"{action} {shipment.event_id} | stock={result.stock}", flush=True)
+                print(summary, flush=True)
                 if remaining is not None:
                     remaining -= 1
         finally:
