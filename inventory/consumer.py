@@ -93,12 +93,14 @@ def main() -> None:
             "group.id": args.group,
             "auto.offset.reset": "earliest",
             "enable.auto.commit": False,
+            "session.timeout.ms": os.getenv("KAFKA_SESSION_TIMEOUT_MS", "45000"),
+            "heartbeat.interval.ms": 2000,
         })
         try:
             consumer.subscribe([topic])
             remaining = args.max_messages
             while remaining is None or remaining > 0:
-                message = consumer.poll(1 if remaining is None else 20)
+                message = consumer.poll(1 if remaining is None else 60)
                 if message is None:
                     if remaining is not None:
                         raise TimeoutError(f"Timed out waiting for {remaining} more event(s)")

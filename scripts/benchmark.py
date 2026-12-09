@@ -73,6 +73,7 @@ def benchmark(source, target, source_url, target_url, topic, replay, bootstrap, 
     env = {
         **os.environ, "DATABASE_URL": source_url, "KAFKA_BOOTSTRAP_SERVERS": bootstrap,
         "KAFKA_TOPIC": topic, "KAFKA_REPLAY_TOPIC": replay,
+        "KAFKA_SESSION_TIMEOUT_MS": "6000",
     }
     prepare_demo(source)
     send = kafka_sender(topic, bootstrap)
@@ -161,6 +162,7 @@ def benchmark(source, target, source_url, target_url, topic, replay, bootstrap, 
         "source_events": len(records) + 2,
         "receipt_shipment_pairs": pairs,
         "forced_worker_restarts": 1,
+        "consumer_session_timeout_ms": 6000,
         "simulated_outbox_interruptions": 1,
         "messages_after_restart": message_count,
         "events_per_second_including_worker_start": round(message_count / elapsed, 2),
