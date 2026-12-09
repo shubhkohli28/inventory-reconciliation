@@ -4,6 +4,10 @@ Inventory updates arrive as events from different systems. This engine tracks or
 
 ## Run the portfolio demo
 
+![Terminal replay showing duplicate shipment handling, a stock discrepancy, operator denial, and reviewer approval](docs/demo.gif)
+
+Terminal replay from the [passing GitHub Actions run](https://github.com/shubhkohli28/inventory-reconciliation/actions/runs/48277391462).
+
 Open Docker Desktop, then run this from the repository root in PowerShell with Python 3.11 or newer.
 
 ```powershell
