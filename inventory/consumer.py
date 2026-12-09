@@ -8,7 +8,7 @@ from pathlib import Path
 import psycopg
 from confluent_kafka import Consumer, KafkaException
 
-from inventory.events import Order, Receipt, Shipment, parse_event
+from inventory.events import Order, Receipt, Shipment, WarehouseCount, parse_event
 from inventory.outbox import archive_event, lock_archive
 from inventory.review import replay_correction
 from inventory.store import LOCAL_DATABASE_URL, apply_movement, prepare_demo, reconcile_count, record_order
