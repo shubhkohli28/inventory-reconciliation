@@ -1,29 +1,8 @@
-import os
-from uuid import uuid4
-
-import psycopg
 import pytest
-from psycopg import sql
 from psycopg.errors import UniqueViolation
 
 from inventory.events import Shipment, WarehouseCount
-from inventory.store import CountResult, ShipmentResult, apply_shipment, prepare_demo, reconcile_count
-
-
-@pytest.fixture
-def db():
-    url = os.getenv("TEST_DATABASE_URL")
-    if not url:
-        pytest.skip("Set TEST_DATABASE_URL to run PostgreSQL integration tests")
-    schema = sql.Identifier(f"test_inventory_{uuid4().hex}")
-    with psycopg.connect(url, autocommit=True) as connection:
-        connection.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
-        try:
-            connection.execute(sql.SQL("SET search_path TO {}").format(schema))
-            prepare_demo(connection)
-            yield connection
-        finally:
-            connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(schema))
+from inventory.store import CountResult, ShipmentResult, apply_shipment, reconcile_count
 
 
 def test_replay_does_not_deduct_twice(db):

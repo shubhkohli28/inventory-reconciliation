@@ -4,8 +4,8 @@ import os
 import psycopg
 from confluent_kafka import Consumer, KafkaException
 
-from inventory.events import Shipment, parse_event
-from inventory.store import apply_shipment, prepare_demo, reconcile_count
+from inventory.events import Order, Receipt, Shipment, parse_event
+from inventory.store import apply_movement, prepare_demo, reconcile_count, record_order
 
 LOCAL_DATABASE_URL = "postgresql://inventory:inventory-local@127.0.0.1:15432/inventory"
 
@@ -39,12 +39,15 @@ def main() -> None:
                     raise KafkaException(message.error())
 
                 event = parse_event(message.value())
-                if isinstance(event, Shipment):
-                    result = apply_shipment(db, event)
+                if isinstance(event, (Shipment, Receipt)):
+                    result = apply_movement(db, event)
                     action = "Applied" if result.applied else "Skipped duplicate"
                     summary = f"{action} {event.event_id} | stock={result.stock}"
                     if result.reconciled_counts:
                         summary += f" reconciled_counts={result.reconciled_counts}"
+                elif isinstance(event, Order):
+                    action = "Recorded order" if record_order(db, event) else "Skipped duplicate order"
+                    summary = f"{action} {event.order_id}"
                 else:
                     count = reconcile_count(db, event)
                     action = "Recorded count" if count.recorded else "Skipped duplicate count"

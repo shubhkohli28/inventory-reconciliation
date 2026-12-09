@@ -56,6 +56,40 @@ jobs:
           test "$(grep -Fxc 'Skipped duplicate count count-late | expected=6 counted=6 variance=0' <<< "$replay")" = 2
           rows="$(docker compose exec -T postgres psql -U inventory -d inventory -Atc "SELECT count(*) FROM inventory_discrepancies WHERE event_id = 'count-late'")"
           test "$rows" = 0
+      - name: Verify order, receipt, and reviewer approval
+        shell: bash
+        env:
+          INVENTORY_OPERATOR_TOKEN: ci-inventory-operator
+          INVENTORY_REVIEWER_TOKEN: ci-inventory-reviewer
+        run: |
+          set -euo pipefail
+          shipment='{"event_id":"ship-order","event_type":"shipment_dispatched","warehouse_id":"WH-01","sku":"SKU-001","quantity":2,"sequence":4,"order_id":"order-001"}'
+          receipt='{"event_id":"receipt-001","event_type":"stock_received","warehouse_id":"WH-01","sku":"SKU-001","quantity":4,"sequence":3}'
+          order='{"event_id":"order-event","event_type":"order_placed","warehouse_id":"WH-01","sku":"SKU-001","quantity":2,"order_id":"order-001"}'
+          count='{"event_id":"count-review","event_type":"warehouse_counted","warehouse_id":"WH-01","sku":"SKU-001","counted_stock":6,"shipment_watermark":4}'
+          printf '%s\n' "$shipment" "$receipt" "$order" "$count" | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:9092 --topic inventory.events
+          python -m inventory.consumer --group demo-first --max-messages 4
+          python -m uvicorn inventory.api:app --host 127.0.0.1 --port 8000 &
+          api_pid=$!
+          trap 'kill "$api_pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 8 --retry-connrefused http://127.0.0.1:8000/health
+          python - <<'PY'
+          import os
+          import httpx
+          with httpx.Client(base_url="http://127.0.0.1:8000") as client:
+              operator = {"Authorization": "Bearer " + os.environ["INVENTORY_OPERATOR_TOKEN"]}
+              reviewer = {"Authorization": "Bearer " + os.environ["INVENTORY_REVIEWER_TOKEN"]}
+              assert client.get("/orders/order-001", headers=operator).json()["status"] == "fulfilled"
+              case = "/counts/count-review"
+              evidence = client.post(case + "/explain", headers=operator, json={"question": "What changed?"})
+              assert evidence.json()["evidence"]["count"]["variance"] == -1
+              p = client.post(case + "/correction", headers=operator, json={"justification": "Verified recount"})
+              assert p.json()["approved_at"] is None
+              assert client.post(case + "/correction/approve", headers=operator).status_code == 403
+              a = client.post(case + "/correction/approve", headers=reviewer).json()
+              assert a["applied_stock"] == 6 and a["applied_sequence"] == 5
+              assert client.post(case + "/correction/approve", headers=reviewer).json() == a
+          PY
       - if: failure()
         run: docker compose logs
       - if: always()

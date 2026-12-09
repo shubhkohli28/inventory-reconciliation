@@ -1,6 +1,6 @@
 # Inventory Reconciliation Engine
 
-Inventory updates arrive as events from different systems. The first milestone handles duplicate shipment messages. A shipment for two units takes stock from 10 to 8 even if Kafka delivers the event again or a new consumer group replays the topic.
+Inventory updates arrive as events from different systems. This engine tracks orders, shipments, receipts, and physical counts through Kafka and PostgreSQL. It deduplicates events, waits for late movements before classifying a count, and lets a reviewer approve a stock correction with a record of the decision.
 
 The Python consumer records an event ID and updates PostgreSQL in a single transaction. It commits the Kafka offset after that transaction succeeds. Identical events are skipped on replay. Reusing an event ID with different contents for the same event type stops processing with an error.
 
@@ -53,7 +53,36 @@ $shipment1 = '{"event_id":"seq-first","event_type":"shipment_dispatched","wareho
 
 The count stays pending until shipment 1 arrives. It then matches the expected 6 units at its checkpoint, even though the current ledger is 5 after both shipments. The repeated count returns the saved result.
 
-Shipment sequences are dense and start at 1 for each warehouse and SKU. A count's `shipment_watermark` says which shipment prefix its physical count covers. When an item first uses a sequence or watermark, the current ledger becomes the opening stock for that sequence. From then on, new shipments for the item require a sequence. Earlier unsequenced shipments can still be replayed, and counts without a watermark retain their immediate comparison behavior. A missing shipment keeps the count pending until the gap is filled.
+Movement sequences are dense and start at 1 for each warehouse and SKU. The existing field `shipment_watermark` now covers sequenced shipments, receipts, and corrections. When an item first uses a sequence or watermark, the current ledger becomes the opening stock. From then on, new movements require a sequence. Earlier unsequenced events can still be replayed, and counts without a watermark retain their immediate comparison behavior. A missing movement keeps the count pending until the gap is filled.
+
+## Review a case and approve a correction
+
+After the earlier demos, publish an order and its shipment, receive new stock, and capture a fresh physical count. The first shipment here reaches the engine before the order and the earlier receipt.
+
+```powershell
+$order = '{"event_id":"order-event","event_type":"order_placed","warehouse_id":"WH-01","sku":"SKU-001","quantity":2,"order_id":"order-001"}'
+$ship = '{"event_id":"ship-order","event_type":"shipment_dispatched","warehouse_id":"WH-01","sku":"SKU-001","quantity":2,"sequence":4,"order_id":"order-001"}'
+$receipt = '{"event_id":"receipt-001","event_type":"stock_received","warehouse_id":"WH-01","sku":"SKU-001","quantity":4,"sequence":3}'
+$review = '{"event_id":"count-review","event_type":"warehouse_counted","warehouse_id":"WH-01","sku":"SKU-001","counted_stock":6,"shipment_watermark":4}'
+@($ship, $receipt, $order, $review) | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:9092 --topic inventory.events
+.\.venv\Scripts\python.exe -m inventory.consumer --group demo-first --max-messages 4
+```
+
+Set separate operator and reviewer tokens in the API terminal and start FastAPI on localhost. The example tokens below are for the local demo only.
+
+```powershell
+$env:INVENTORY_OPERATOR_TOKEN = 'inventory-demo-operator'
+$env:INVENTORY_REVIEWER_TOKEN = 'inventory-demo-reviewer'
+.\.venv\Scripts\python.exe -m uvicorn inventory.api:app --host 127.0.0.1 --port 8000
+```
+
+Open [the API console](http://127.0.0.1:8000/docs) and use **Authorize**. Inspect `GET /orders/order-001` and `GET /counts/count-review`. The order is fulfilled and the count shows a shortage of one. Use the operator token to post a justification to `POST /counts/count-review/correction`. Switch to the reviewer token to call `POST /counts/count-review/correction/approve`. Stock moves from 7 to 6, and re-approval returns the saved decision. The correction is ledger movement 5. Producers should continue at sequence 6 after that approval.
+
+The API rejects corrections from historical comparisons, stale proposals, and sequenced items with unresolved gaps. `GET /counts?status=pending&pending_minutes=5` lists counts waiting five minutes or more, including the number of missing movements. The endpoint reports aged gaps for polling.
+
+### Ask about the evidence
+
+Call `POST /counts/count-review/explain` with a JSON question such as `{"question":"Why did stock differ?"}`. The response includes evidence directly from the database and a deterministic summary by default. To enable the tool-calling assistant, run Ollama locally with a tool-capable model, then set `OLLAMA_MODEL` before starting the API. The assistant can request the selected count and up to 100 checkpoint movements. It has no correction or approval tools. Use the returned evidence to verify any model explanation.
 
 ## Verify
 
@@ -66,4 +95,4 @@ The PostgreSQL tests use isolated schemas. GitHub Actions sends duplicate and ou
 
 ## Scope
 
-The demo starts with one seeded item and one Kafka partition. The watermark comes from the producer and represents its count checkpoint. Wall-clock event-time inference, missing-event alerts, receipts, order tracking, and the FastAPI discrepancy endpoint are future milestones.
+The demo starts with one seeded item and one Kafka partition. Producers supply the movement checkpoint. The API is meant for a local demonstration with two shared role tokens and one sequence coordinator per item. A movement that would make the current ledger negative stops the consumer without committing its offset for operator review. The system does not hold or retry that movement while awaiting a later receipt. Its pending-count endpoint does not send notifications.

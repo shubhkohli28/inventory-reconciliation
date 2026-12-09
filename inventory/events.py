@@ -9,6 +9,7 @@ class Shipment:
     sku: str
     quantity: int
     sequence: int | None = None
+    order_id: str | None = None
 
     @classmethod
     def from_json(cls, payload: bytes) -> "Shipment":
@@ -16,6 +17,24 @@ class Shipment:
         if not isinstance(event, cls):
             raise ValueError("Expected a shipment_dispatched event")
         return event
+
+
+@dataclass(frozen=True)
+class Receipt:
+    event_id: str
+    warehouse_id: str
+    sku: str
+    quantity: int
+    sequence: int | None = None
+
+
+@dataclass(frozen=True)
+class Order:
+    event_id: str
+    warehouse_id: str
+    sku: str
+    order_id: str
+    quantity: int
 
 
 @dataclass(frozen=True)
@@ -36,7 +55,7 @@ def optional_sequence(data: dict, field: str, minimum: int) -> int | None:
     return value
 
 
-def parse_event(payload: bytes) -> Shipment | WarehouseCount:
+def parse_event(payload: bytes) -> Shipment | Receipt | Order | WarehouseCount:
     data = json.loads(payload)
     if not isinstance(data, dict):
         raise ValueError("Expected an inventory event object")
@@ -47,11 +66,22 @@ def parse_event(payload: bytes) -> Shipment | WarehouseCount:
             raise ValueError(f"{field} must be a nonempty string")
 
     identity = data["event_id"], data["warehouse_id"], data["sku"]
-    if data.get("event_type") == "shipment_dispatched":
+    event_type = data.get("event_type")
+    if event_type in ("shipment_dispatched", "stock_received", "order_placed"):
         quantity = data.get("quantity")
         if type(quantity) is not int or not 0 < quantity <= 2_147_483_647:
             raise ValueError("quantity must be a positive PostgreSQL integer")
-        return Shipment(*identity, quantity, optional_sequence(data, "sequence", 1))
+        order_id = data.get("order_id")
+        if (order_id is not None or event_type == "order_placed") and (
+            not isinstance(order_id, str) or not order_id.strip()
+        ):
+            raise ValueError("order_id must be a nonempty string")
+        if event_type == "order_placed":
+            return Order(*identity, order_id, quantity)
+        sequence = optional_sequence(data, "sequence", 1)
+        if event_type == "stock_received":
+            return Receipt(*identity, quantity, sequence)
+        return Shipment(*identity, quantity, sequence, order_id)
 
     if data.get("event_type") == "warehouse_counted":
         counted_stock = data.get("counted_stock")

@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 from psycopg import Connection
 
-from inventory.events import Shipment, WarehouseCount
+from inventory.events import Order, Receipt, Shipment, WarehouseCount
 
 
 @dataclass(frozen=True)
@@ -57,11 +57,15 @@ def prepare_demo(db: Connection) -> None:
         db.execute("""
             ALTER TABLE inventory
             ADD COLUMN IF NOT EXISTS sequence_opening_stock INTEGER
-                CHECK (sequence_opening_stock >= 0)
+                CHECK (sequence_opening_stock >= 0),
+            ADD COLUMN IF NOT EXISTS revision BIGINT NOT NULL DEFAULT 0
         """)
         db.execute("""
             ALTER TABLE processed_events
-            ADD COLUMN IF NOT EXISTS sequence INTEGER CHECK (sequence > 0)
+            ADD COLUMN IF NOT EXISTS sequence INTEGER CHECK (sequence > 0),
+            ADD COLUMN IF NOT EXISTS delta INTEGER,
+            ADD COLUMN IF NOT EXISTS event_kind TEXT NOT NULL DEFAULT 'shipment',
+            ADD COLUMN IF NOT EXISTS order_id TEXT
         """)
         db.execute("""
             CREATE UNIQUE INDEX IF NOT EXISTS processed_events_item_sequence
@@ -70,7 +74,31 @@ def prepare_demo(db: Connection) -> None:
         db.execute("""
             ALTER TABLE warehouse_counts
                 ADD COLUMN IF NOT EXISTS shipment_watermark INTEGER CHECK (shipment_watermark >= 0),
+                ADD COLUMN IF NOT EXISTS ledger_revision BIGINT,
+                DROP CONSTRAINT IF EXISTS warehouse_counts_expected_stock_check,
                 ALTER COLUMN expected_stock DROP NOT NULL
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS orders (
+                order_id TEXT PRIMARY KEY,
+                event_id TEXT UNIQUE NOT NULL,
+                warehouse_id TEXT NOT NULL,
+                sku TEXT NOT NULL,
+                quantity INTEGER NOT NULL CHECK (quantity > 0),
+                FOREIGN KEY (warehouse_id, sku) REFERENCES inventory (warehouse_id, sku)
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS corrections (
+                count_event_id TEXT PRIMARY KEY REFERENCES warehouse_counts (event_id),
+                delta INTEGER NOT NULL CHECK (delta <> 0),
+                ledger_revision BIGINT NOT NULL,
+                justification TEXT NOT NULL,
+                proposed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                approved_at TIMESTAMPTZ,
+                applied_stock INTEGER,
+                applied_sequence INTEGER
+            )
         """)
         db.execute("""
             CREATE OR REPLACE VIEW inventory_discrepancies AS
@@ -86,9 +114,9 @@ def prepare_demo(db: Connection) -> None:
         """)
 
 
-def lock_item(db: Connection, item: tuple[str, str]) -> tuple[int, int | None]:
+def lock_item(db: Connection, item: tuple[str, str]) -> tuple[int, int | None, int]:
     row = db.execute("""
-        SELECT stock, sequence_opening_stock FROM inventory
+        SELECT stock, sequence_opening_stock, revision FROM inventory
         WHERE warehouse_id = %s AND sku = %s FOR UPDATE
     """, item).fetchone()
     if row is None:
@@ -104,86 +132,117 @@ def start_sequence(db: Connection, item: tuple[str, str], stock: int) -> int:
     return stock
 
 
-def finalize_ready_counts(db: Connection, item: tuple[str, str], opening_stock: int) -> int:
+def finalize_ready_counts(
+    db: Connection, item: tuple[str, str], opening_stock: int, revision: int
+) -> int:
     # Uniqueness and positive sequence numbers make a full prefix detectable by its size.
     updated = db.execute("""
         WITH ready AS (
-            SELECT c.event_id, %s - shipments.quantity AS expected
+            SELECT c.event_id, %s + movements.delta AS expected
             FROM warehouse_counts AS c
             CROSS JOIN LATERAL (
-                SELECT count(*) AS received, coalesce(sum(e.quantity), 0) AS quantity
+                SELECT count(*) AS received, coalesce(sum(coalesce(e.delta, -e.quantity)), 0) AS delta
                 FROM processed_events AS e
                 WHERE e.warehouse_id = c.warehouse_id AND e.sku = c.sku
                     AND e.sequence <= c.shipment_watermark
-            ) AS shipments
+            ) AS movements
             WHERE c.warehouse_id = %s AND c.sku = %s AND c.expected_stock IS NULL
-                AND shipments.received = c.shipment_watermark
+                AND movements.received = c.shipment_watermark
         )
-        UPDATE warehouse_counts AS c SET expected_stock = ready.expected
+        UPDATE warehouse_counts AS c SET expected_stock = ready.expected, ledger_revision = %s
         FROM ready WHERE c.event_id = ready.event_id
-    """, (opening_stock, *item))
+    """, (opening_stock, *item, revision))
     return updated.rowcount
 
 
 def apply_shipment(db: Connection, shipment: Shipment) -> ShipmentResult:
-    item = shipment.warehouse_id, shipment.sku
-    details = *item, shipment.quantity, shipment.sequence
+    return apply_movement(db, shipment)
+
+
+def apply_movement(db: Connection, event: Shipment | Receipt) -> ShipmentResult:
+    item = event.warehouse_id, event.sku
+    kind, delta, order_id = (
+        ("shipment", -event.quantity, event.order_id) if isinstance(event, Shipment)
+        else ("receipt", event.quantity, None)
+    )
+    details = *item, event.quantity, event.sequence, kind, delta, order_id
 
     # The event record and stock change must commit or roll back together.
     with db.transaction():
-        stock, opening_stock = lock_item(db, item)
+        stock, opening_stock, revision = lock_item(db, item)
         inserted = db.execute("""
-            INSERT INTO processed_events (event_id, warehouse_id, sku, quantity, sequence)
-            VALUES (%s, %s, %s, %s, %s)
+            INSERT INTO processed_events
+                (event_id, warehouse_id, sku, quantity, sequence, event_kind, delta, order_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (event_id) DO NOTHING
             RETURNING event_id
-        """, (shipment.event_id, *details)).fetchone()
+        """, (event.event_id, *details)).fetchone()
 
         if inserted:
-            if shipment.sequence is None and opening_stock is not None:
-                raise ValueError("This item requires a sequence on new shipments")
-            if shipment.sequence is not None and opening_stock is None:
+            if event.sequence is None and opening_stock is not None:
+                raise ValueError("This item requires a sequence on new movements")
+            if event.sequence is not None and opening_stock is None:
                 opening_stock = start_sequence(db, item, stock)
             updated = db.execute("""
                 UPDATE inventory
-                SET stock = stock - %s
-                WHERE warehouse_id = %s AND sku = %s AND stock >= %s
+                SET stock = stock + %s, revision = revision + 1
+                WHERE warehouse_id = %s AND sku = %s AND stock::bigint + %s BETWEEN 0 AND 2147483647
                 RETURNING stock
-            """, (shipment.quantity, *item, shipment.quantity)).fetchone()
+            """, (delta, *item, delta)).fetchone()
             if updated is None:
                 raise ValueError("Inventory item is missing or has insufficient stock")
             reconciled = 0
             if opening_stock is not None:
-                reconciled = finalize_ready_counts(db, item, opening_stock)
+                reconciled = finalize_ready_counts(db, item, opening_stock, revision + 1)
             return ShipmentResult(True, updated[0], reconciled)
 
         previous = db.execute("""
-            SELECT warehouse_id, sku, quantity, sequence
+            SELECT warehouse_id, sku, quantity, sequence, event_kind, coalesce(delta, -quantity), order_id
             FROM processed_events WHERE event_id = %s
-        """, (shipment.event_id,)).fetchone()
+        """, (event.event_id,)).fetchone()
         if previous != details:
-            raise ValueError(f"Event ID {shipment.event_id} already has different contents")
+            raise ValueError(f"Event ID {event.event_id} already has different contents")
 
         return ShipmentResult(applied=False, stock=stock)
+
+
+def record_order(db: Connection, order: Order) -> bool:
+    details = order.order_id, order.event_id, order.warehouse_id, order.sku, order.quantity
+    with db.transaction():
+        inserted = db.execute("""
+            INSERT INTO orders (order_id, event_id, warehouse_id, sku, quantity)
+            VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING order_id
+        """, details).fetchone()
+        if inserted:
+            return True
+        previous = db.execute("""
+            SELECT order_id, event_id, warehouse_id, sku, quantity FROM orders WHERE order_id = %s
+        """, (order.order_id,)).fetchone()
+        if previous != details:
+            raise ValueError(f"Order ID or event ID already has different contents: {order.order_id}")
+        return False
 
 
 def reconcile_count(db: Connection, count: WarehouseCount) -> CountResult:
     item = count.warehouse_id, count.sku
     with db.transaction():
-        stock, opening_stock = lock_item(db, item)
+        stock, opening_stock, revision = lock_item(db, item)
         expected = stock if count.shipment_watermark is None else None
 
         inserted = db.execute("""
             INSERT INTO warehouse_counts
-                (event_id, warehouse_id, sku, expected_stock, counted_stock, shipment_watermark)
-            VALUES (%s, %s, %s, %s, %s, %s)
+                (event_id, warehouse_id, sku, expected_stock, counted_stock, shipment_watermark, ledger_revision)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (event_id) DO NOTHING
             RETURNING event_id
-        """, (count.event_id, *item, expected, count.counted_stock, count.shipment_watermark)).fetchone()
+        """, (
+            count.event_id, *item, expected, count.counted_stock,
+            count.shipment_watermark, revision if expected is not None else None,
+        )).fetchone()
         if inserted and count.shipment_watermark is not None:
             if opening_stock is None:
                 opening_stock = start_sequence(db, item, stock)
-            finalize_ready_counts(db, item, opening_stock)
+            finalize_ready_counts(db, item, opening_stock, revision)
 
         previous = db.execute("""
             SELECT warehouse_id, sku, counted_stock, shipment_watermark, expected_stock
