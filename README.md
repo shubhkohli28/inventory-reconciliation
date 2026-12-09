@@ -121,6 +121,17 @@ The workload delivers shipments before their receipts, repeats shipment IDs, and
 
 The JSON report includes throughput across the restarted consumer invocation, p95 time from receiving a message to committing its Kafka offset, and the runner environment. The benchmark uses a six-second Kafka group session timeout so the broker can replace the killed worker promptly. These are single-worker measurements for the generated workload.
 
+One [verified GitHub Actions run](https://github.com/shubhkohli28/inventory-reconciliation/actions/runs/48304129297) used an x86-64 Linux runner with 4 logical CPUs and Python 3.12.16.
+
+| Metric | Result |
+| --- | ---: |
+| Kafka input records | 454 |
+| Records processed after restart | 452 |
+| Throughput including worker startup and group recovery | 62.68 events/s |
+| p95 from delivery to offset commit | 4.824 ms |
+| Final approved stock | 300 |
+| Fresh database matched source audit and balances | Yes |
+
 For a manual rebuild, create a separate replay topic and an empty database. Set `KAFKA_REPLAY_TOPIC` to the new topic, then run `python -m inventory.outbox` against the source database until the outbox is drained. Run `python -m inventory.consumer --rebuild --group fresh-rebuild` against the empty database by changing `DATABASE_URL`. Use a new consumer group for each rebuild. The publisher sends one ordered record at a time and marks it published only after Kafka acknowledges it. A retry can send the same record twice, so replay uses the original event identities. The approved correction and its outbox event commit together.
 
 ## Scope
