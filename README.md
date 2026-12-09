@@ -2,6 +2,16 @@
 
 Inventory updates arrive as events from different systems. This engine tracks orders, shipments, receipts, and physical counts through Kafka and PostgreSQL. It deduplicates events, waits for late movements before classifying a count, and lets a reviewer approve a stock correction with a record of the decision.
 
+## Run the portfolio demo
+
+Open Docker Desktop, then run this from the repository root in PowerShell with Python 3.11 or newer.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\demo.ps1
+```
+
+The script starts the services, publishes a duplicate shipment and a warehouse count, verifies the operator gets HTTP 403, then checks that reviewer approval changes stock from 9 to 8 exactly once. It creates and cleans up a separate test database and Kafka topic. Kafka and PostgreSQL remain running for the manual walkthrough.
+
 The Python consumer records an event ID and updates PostgreSQL in a single transaction. It commits the Kafka offset after that transaction succeeds. Identical events are skipped on replay. Reusing an event ID with different contents for the same event type stops processing with an error.
 
 When a warehouse count arrives, the consumer compares it with the ledger stock and saves both values. Differences are available through the `inventory_discrepancies` view. A count provides evidence for review and leaves ledger stock unchanged.

@@ -90,6 +90,10 @@ jobs:
               assert a["applied_stock"] == 6 and a["applied_sequence"] == 5
               assert client.post(case + "/correction/approve", headers=reviewer).json() == a
           PY
+      - name: Run the one-command portfolio demo
+        shell: pwsh
+        run: |
+          & ./scripts/demo.ps1
       - if: failure()
         run: docker compose logs
       - if: always()
