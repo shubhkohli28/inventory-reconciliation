@@ -1,0 +1,5 @@
+*
+!inventory/
+!inventory/*.py
+!pyproject.toml
+**/__pycache__/

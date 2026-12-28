@@ -96,7 +96,26 @@ jobs:
           & ./scripts/demo.ps1
       - name: Benchmark restart, outbox retry, and fresh database rebuild
         run: python scripts/benchmark.py --pairs 150
+      - name: Verify partition reassignment, quarantine and 100-item replay
+        run: python scripts/scale.py --events 10000 --mixed --crash --replay
+      - name: Validate and start three containerized workers
+        env:
+          GRAFANA_PASSWORD: ci-local-dashboard
+        run: |
+          set -euo pipefail
+          stack() { docker compose -f compose.yaml -f compose.scale.yaml "$@"; }
+          stack config -q
+          stack up -d --build --scale worker=3 worker
+          python -m inventory.catalog < deploy/catalog.json
+          KAFKA_TOPIC=inventory.keyed python -m inventory.producer < deploy/events.jsonl
+          for attempt in {1..60}; do
+            rows=$(stack exec -T postgres psql -U inventory -d inventory -Atc "SELECT count(*) FROM inventory WHERE (warehouse_id, sku, stock) IN (('WH-01','SKU-002',14),('WH-02','SKU-001',27))")
+            if [[ "$rows" == 2 ]]; then break; fi
+            sleep 2
+          done
+          test "$rows" = 2
+          test "$(stack ps --status running -q worker | wc -l)" -eq 3
       - if: failure()
-        run: docker compose logs
+        run: GRAFANA_PASSWORD=ci docker compose -f compose.yaml -f compose.scale.yaml logs
       - if: always()
-        run: docker compose down
+        run: GRAFANA_PASSWORD=ci docker compose -f compose.yaml -f compose.scale.yaml down

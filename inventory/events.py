@@ -55,14 +55,21 @@ def optional_sequence(data: dict, field: str, minimum: int) -> int | None:
     return value
 
 
+def item_key(warehouse_id: str, sku: str) -> bytes:
+    return json.dumps([warehouse_id, sku], separators=(",", ":")).encode()
+
+
 def parse_event(payload: bytes) -> Shipment | Receipt | Order | WarehouseCount:
-    data = json.loads(payload)
+    return parse_record(json.loads(payload))
+
+
+def parse_record(data: dict) -> Shipment | Receipt | Order | WarehouseCount:
     if not isinstance(data, dict):
         raise ValueError("Expected an inventory event object")
 
     for field in ("event_id", "warehouse_id", "sku"):
         value = data.get(field)
-        if not isinstance(value, str) or not value.strip():
+        if not isinstance(value, str) or not value.strip() or "\x00" in value:
             raise ValueError(f"{field} must be a nonempty string")
 
     identity = data["event_id"], data["warehouse_id"], data["sku"]
@@ -73,7 +80,7 @@ def parse_event(payload: bytes) -> Shipment | Receipt | Order | WarehouseCount:
             raise ValueError("quantity must be a positive PostgreSQL integer")
         order_id = data.get("order_id")
         if (order_id is not None or event_type == "order_placed") and (
-            not isinstance(order_id, str) or not order_id.strip()
+            not isinstance(order_id, str) or not order_id.strip() or "\x00" in order_id
         ):
             raise ValueError("order_id must be a nonempty string")
         if event_type == "order_placed":
