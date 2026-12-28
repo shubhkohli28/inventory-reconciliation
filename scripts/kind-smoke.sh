@@ -11,19 +11,24 @@ cleanup() {
 }
 trap cleanup EXIT
 
-docker build -t inventory-worker:review .
+# Export only the node platform. Docker's multi-platform image store may
+# retain an index without all its manifests, which kind cannot import.
+docker buildx build --provenance=false --output "type=docker,dest=$temp/worker.tar" -t inventory-worker:review .
 docker compose config --format json > "$temp/compose.json"
 for name in postgres kafka; do
   image=$(jq -r --arg svc "$name" '.services[$svc].image' "$temp/compose.json")
-  docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
-  kind load docker-image "$image" --name "$cluster"
   mapfile -t env_args < <(jq -r --arg svc "$name" '.services[$svc].environment | to_entries[] | "--env=" + .key + "=" + .value' "$temp/compose.json")
   kubectl run "$name" --image="$image" --restart=Never --overrides='{"spec":{"enableServiceLinks":false}}' "${env_args[@]}"
 done
 kubectl expose pod postgres --port=5432
 kubectl expose pod kafka --port=9092
-kind load docker-image inventory-worker:review --name "$cluster"
-kubectl wait --for=condition=Ready pod/postgres pod/kafka --timeout=90s
+kind load image-archive "$temp/worker.tar" --name "$cluster"
+if ! kubectl wait --for=condition=Ready pod/postgres pod/kafka --timeout=180s; then
+  kubectl get events --sort-by=.metadata.creationTimestamp
+  kubectl logs kafka || true
+  kubectl logs postgres || true
+  exit 1
+fi
 kubectl exec kafka -- /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --topic inventory.keyed --partitions 6 --replication-factor 1
 kubectl create secret generic inventory-db --from-literal=url=postgresql://inventory:inventory-local@postgres:5432/inventory
 kubectl create configmap inventory-kafka --from-literal=brokers=kafka:9092

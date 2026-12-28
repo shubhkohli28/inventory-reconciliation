@@ -115,6 +115,15 @@ jobs:
           done
           test "$rows" = 2
           test "$(stack ps --status running -q worker | wc -l)" -eq 3
+      - if: failure()
+        run: GRAFANA_PASSWORD=ci docker compose -f compose.yaml -f compose.scale.yaml logs
+      - if: always()
+        run: GRAFANA_PASSWORD=ci docker compose -f compose.yaml -f compose.scale.yaml down
+
+  kubernetes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
       - name: Exercise the Kubernetes deployment in an isolated kind cluster
         timeout-minutes: 10
         run: |
@@ -123,7 +132,3 @@ jobs:
             export PATH="$(go env GOPATH)/bin:$PATH"
           fi
           bash scripts/kind-smoke.sh
-      - if: failure()
-        run: GRAFANA_PASSWORD=ci docker compose -f compose.yaml -f compose.scale.yaml logs
-      - if: always()
-        run: GRAFANA_PASSWORD=ci docker compose -f compose.yaml -f compose.scale.yaml down
