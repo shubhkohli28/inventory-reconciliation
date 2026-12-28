@@ -2,6 +2,24 @@
 
 Inventory updates arrive as events from different systems. This engine tracks orders, shipments, receipts, and physical counts through Kafka and PostgreSQL. It deduplicates events, waits for late movements before classifying a count, and lets a reviewer approve a stock correction with a record of the decision.
 
+## Scaling and recovery
+
+**2.38× median throughput** with three consumer processes versus one on a 10,000-event workload. The trade-off was higher batch latency. All 100 warehouse/SKU balances matched in every run.
+
+| Input | Workers at start | Events/s | Batch p95 | Batch p99 |
+| --- | ---: | ---: | ---: | ---: |
+| 10,000 ordered | 1 | 922 | 46.9 ms | 63.6 ms |
+| 10,000 ordered | 3 | 2,194 | 56.8 ms | 67.2 ms |
+| 50,000 ordered | 3 | 2,334 | 51.5 ms | 71.3 ms |
+| 100,000 ordered | 3 | 2,300 | 52.9 ms | 63.2 ms |
+| 100,000 mixed with worker loss | 3 → 2 | 1,820 | 46.9 ms | 59.0 ms |
+
+The mixed run sent 80,000 distinct movements out of order, 20,000 duplicates and one extra malformed record. After a worker was killed, a surviving worker committed progress on its partitions after 15.65 seconds. All six partitions drained, the malformed record was quarantined, and a fresh database matched every movement row and item balance after replay from the outbox.
+
+The 10,000-event ordered rows show medians of three runs each. Larger rows are single runs. These are local synthetic measurements on a 9-logical-CPU Linux sandbox with memory-backed temporary storage, Python 3.12.16, a single Kafka 4.1.0 broker and PostgreSQL 16.2. Timing starts with an assigned consumer group and includes publishing through committed offsets. Latency measures batch delivery to commit for up to 32 records, excluding queue time. The single-partition demo below uses a different workload and timing boundary.
+
+[Reproduce the benchmarks, run the monitoring stack and test Kubernetes](docs/scaling.md) · [Raw run data](docs/benchmark-results.json)
+
 ## Run the portfolio demo
 
 ![Terminal replay showing duplicate shipment handling, a stock discrepancy, operator denial, and reviewer approval](docs/demo.gif)
@@ -16,7 +34,7 @@ powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\demo.ps1
 
 The script starts the services, publishes a duplicate shipment and a warehouse count, verifies the operator gets HTTP 403, then checks that reviewer approval changes stock from 9 to 8 exactly once. It creates and cleans up a separate test database and Kafka topic. Kafka and PostgreSQL remain running for the manual walkthrough.
 
-The Python consumer records an event ID and updates PostgreSQL in a single transaction. It commits the Kafka offset after that transaction succeeds. Identical events are skipped on replay. Reusing an event ID with different contents for the same event type stops processing with an error.
+The Python consumer records an event ID and updates PostgreSQL in a single transaction. It commits the Kafka offset after that transaction succeeds. Identical events are skipped on replay. Conflicting IDs and malformed ingress records are saved in the dead_letters table. Invalid archive records halt replay.
 
 When a warehouse count arrives, the consumer compares it with the ledger stock and saves both values. Differences are available through the `inventory_discrepancies` view. A count provides evidence for review and leaves ledger stock unchanged.
 
@@ -136,6 +154,6 @@ For a manual rebuild, create a separate replay topic and an empty database. Set 
 
 ## Scope
 
-The demo starts with one seeded item and one Kafka partition. Producers supply the movement checkpoint. The API uses two shared role tokens and assumes one sequence coordinator per item. A movement with a missing predecessor stays pending. A movement that would make stock negative even at its own sequence stays blocked for operator review, along with later movements for that item. Unsequenced shipments keep their original stock validation.
+The original demo starts with one seeded item and one Kafka partition. The scale demo uses a separately provisioned catalog and six input partitions. Producers supply the movement checkpoint. The API uses two shared role tokens and assumes one sequence coordinator per item. A movement with a missing predecessor stays pending. A movement that would make stock negative even at its own sequence stays blocked for operator review, along with later movements for that item. Unsequenced shipments keep their original stock validation.
 
 Fresh reconstruction requires an archive from the start of the demo, including the seeded balance. Older database history, unapproved proposals, and events processed before the outbox was added are outside the archive. Run the publisher only against a trusted, retained replay topic with one partition. A shared or production broker needs access controls on both topics.
