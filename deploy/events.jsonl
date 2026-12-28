@@ -1,0 +1,3 @@
+{"event_type":"shipment_dispatched","event_id":"example-a","warehouse_id":"WH-01","sku":"SKU-002","quantity":2,"sequence":2}
+{"event_type":"stock_received","event_id":"example-b","warehouse_id":"WH-02","sku":"SKU-001","quantity":2,"sequence":1}
+{"event_type":"stock_received","event_id":"example-c","warehouse_id":"WH-01","sku":"SKU-002","quantity":1,"sequence":1}

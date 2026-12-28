@@ -1,0 +1,180 @@
+{
+  "uid": "inventory",
+  "title": "Inventory reconciliation",
+  "schemaVersion": 39,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Committed deliveries / second",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "inventory-prom"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0
+        }
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(inventory_deliveries_total[1m]))",
+          "legendFormat": "Committed deliveries / second"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Consumer lag • records",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "inventory-prom"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(inventory_lag)",
+          "legendFormat": "Consumer lag • records"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Batch processing • p95",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "inventory-prom"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        }
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(inventory_processing_seconds_bucket[1m])))",
+          "legendFormat": "Batch processing • p95"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Rejected deliveries • last 5 minutes",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "inventory-prom"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(inventory_rejections_total[5m]))",
+          "legendFormat": "Rejected deliveries • last 5 minutes"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Scrapeable workers",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "inventory-prom"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        }
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(up{job=\"inventory\"})",
+          "legendFormat": "Scrapeable workers"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Batch processing • p99",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "inventory-prom"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        }
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(inventory_processing_seconds_bucket[1m])))",
+          "legendFormat": "Batch processing • p99"
+        }
+      ]
+    }
+  ]
+}

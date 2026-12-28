@@ -11,11 +11,6 @@ from psycopg.types.json import Jsonb
 from inventory.store import LOCAL_DATABASE_URL, prepare_demo
 
 
-def lock_archive(db: Connection) -> None:
-    # The journal ID order must match committed state transitions.
-    db.execute("SELECT pg_advisory_xact_lock(48266925, 1)")
-
-
 def archive_event(db: Connection, record: dict) -> None:
     db.execute("""
         INSERT INTO outbox (event_kind, event_id, payload)

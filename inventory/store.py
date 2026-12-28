@@ -30,6 +30,16 @@ class CountResult:
 
 def prepare_demo(db: Connection) -> None:
     with db.transaction():
+        # Serialize DDL only. Live writers serialize on individual inventory rows.
+        db.execute("SELECT pg_advisory_xact_lock(48266925, 1)")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS dead_letters (
+                topic TEXT NOT NULL, partition_id INTEGER NOT NULL, offset_id BIGINT NOT NULL,
+                message_key BYTEA, payload BYTEA, reason TEXT NOT NULL,
+                rejected_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                PRIMARY KEY (topic, partition_id, offset_id)
+            )
+        """)
         db.execute("""
             CREATE TABLE IF NOT EXISTS inventory (
                 warehouse_id TEXT NOT NULL,
@@ -96,6 +106,10 @@ def prepare_demo(db: Connection) -> None:
                 ADD COLUMN IF NOT EXISTS ledger_revision BIGINT,
                 DROP CONSTRAINT IF EXISTS warehouse_counts_expected_stock_check,
                 ALTER COLUMN expected_stock DROP NOT NULL
+        """)
+        db.execute("""
+            CREATE INDEX IF NOT EXISTS unresolved_counts
+            ON warehouse_counts (warehouse_id, sku) WHERE expected_stock IS NULL
         """)
         db.execute("""
             CREATE TABLE IF NOT EXISTS orders (
@@ -270,6 +284,7 @@ def apply_movement(db: Connection, event: Shipment | Receipt) -> ShipmentResult:
 def record_order(db: Connection, order: Order) -> bool:
     details = order.order_id, order.event_id, order.warehouse_id, order.sku, order.quantity
     with db.transaction():
+        lock_item(db, (order.warehouse_id, order.sku))
         inserted = db.execute("""
             INSERT INTO orders (order_id, event_id, warehouse_id, sku, quantity)
             VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING order_id

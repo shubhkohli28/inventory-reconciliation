@@ -1,7 +1,7 @@
 from psycopg import Connection
 from psycopg.rows import dict_row
 
-from inventory.outbox import archive_event, lock_archive
+from inventory.outbox import archive_event
 from inventory.store import lock_item
 
 
@@ -103,8 +103,6 @@ def propose_correction(db: Connection, event_id: str, justification: str):
 
 def approve_correction(db: Connection, event_id: str, *, archive: bool = True):
     with db.transaction(), db.cursor(row_factory=dict_row) as cur:
-        if archive:
-            lock_archive(db)
         item_row = cur.execute("""
             SELECT c.warehouse_id, c.sku
             FROM corrections r JOIN warehouse_counts c ON c.event_id = r.count_event_id

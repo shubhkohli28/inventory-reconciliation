@@ -1,0 +1,4 @@
+[
+  {"warehouse_id":"WH-01","sku":"SKU-002","stock":15},
+  {"warehouse_id":"WH-02","sku":"SKU-001","stock":25}
+]

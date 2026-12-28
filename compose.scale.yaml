@@ -1,0 +1,30 @@
+services:
+  create-topic:
+    image: apache/kafka:4.4.0
+    depends_on:
+      kafka: {condition: service_healthy}
+    entrypoint: ["/opt/kafka/bin/kafka-topics.sh"]
+    command: ["--bootstrap-server","kafka:9092","--create","--if-not-exists","--topic","inventory.keyed","--partitions","6","--replication-factor","1"]
+  worker:
+    build: .
+    depends_on:
+      create-topic: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+    environment:
+      DATABASE_URL: postgresql://inventory:inventory-local@postgres:5432/inventory
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: inventory.keyed
+    stop_grace_period: 30s
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+  grafana:
+    image: grafana/grafana:12.1.1
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?Set GRAFANA_PASSWORD for the local dashboard}
+    volumes:
+      - ./deploy/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/dashboards:/etc/grafana/dashboards:ro

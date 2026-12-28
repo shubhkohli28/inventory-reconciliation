@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 5s
+scrape_configs:
+  - job_name: inventory
+    dns_sd_configs:
+      - names: [worker]
+        type: A
+        port: 9108
+        refresh_interval: 5s
